@@ -1,0 +1,1535 @@
+import sqlite3
+import hashlib
+import csv
+import os
+from datetime import datetime, date
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import Pipeline
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+DATABASE = "task_management.db"
+EXPORT_FILE = "tasks_export.csv"
+
+
+# ============================================================
+# DATABASE CONNECTION
+# ============================================================
+
+def get_connection():
+    connection = sqlite3.connect(DATABASE)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def initialize_database():
+
+    connection = get_connection()
+    cursor = connection.cursor()
+
+    # Users table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE NOT NULL,
+            password TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+
+    # Tasks table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            priority TEXT NOT NULL,
+            category TEXT NOT NULL,
+            deadline TEXT,
+            status TEXT NOT NULL DEFAULT 'Pending',
+            created_at TEXT NOT NULL,
+            completed_at TEXT,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )
+    """)
+
+    # Activity log
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS activity_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            action TEXT NOT NULL,
+            task_id INTEGER,
+            timestamp TEXT NOT NULL
+        )
+    """)
+
+    connection.commit()
+    connection.close()
+
+
+# ============================================================
+# PASSWORD SECURITY
+# ============================================================
+
+def hash_password(password):
+
+    return hashlib.sha256(
+        password.encode("utf-8")
+    ).hexdigest()
+
+
+# ============================================================
+# MACHINE LEARNING DATA
+# ============================================================
+
+training_examples = [
+
+    # --------------------------------------------------------
+    # HIGH PRIORITY
+    # --------------------------------------------------------
+
+    ("urgent server crash", "High"),
+    ("critical database failure", "High"),
+    ("website is down", "High"),
+    ("security vulnerability", "High"),
+    ("payment system failure", "High"),
+    ("production server error", "High"),
+    ("emergency system problem", "High"),
+    ("critical login problem", "High"),
+    ("data loss issue", "High"),
+    ("fix server immediately", "High"),
+    ("customer payment failure", "High"),
+    ("critical application bug", "High"),
+    ("server not responding", "High"),
+    ("security attack detected", "High"),
+    ("urgent customer issue", "High"),
+    ("production database error", "High"),
+    ("system completely unavailable", "High"),
+    ("emergency backup failure", "High"),
+    ("critical API failure", "High"),
+    ("urgent bug in production", "High"),
+
+    # --------------------------------------------------------
+    # MEDIUM PRIORITY
+    # --------------------------------------------------------
+
+    ("create dashboard", "Medium"),
+    ("update database", "Medium"),
+    ("add search feature", "Medium"),
+    ("write documentation", "Medium"),
+    ("add email notifications", "Medium"),
+    ("improve application performance", "Medium"),
+    ("update user profile", "Medium"),
+    ("create monthly report", "Medium"),
+    ("add new feature", "Medium"),
+    ("test application", "Medium"),
+    ("update API", "Medium"),
+    ("create user settings", "Medium"),
+    ("improve dashboard", "Medium"),
+    ("add filtering feature", "Medium"),
+    ("update product information", "Medium"),
+    ("create registration page", "Medium"),
+    ("add notification system", "Medium"),
+    ("improve database structure", "Medium"),
+    ("implement search", "Medium"),
+    ("write API documentation", "Medium"),
+
+    # --------------------------------------------------------
+    # LOW PRIORITY
+    # --------------------------------------------------------
+
+    ("change button color", "Low"),
+    ("update footer", "Low"),
+    ("update readme", "Low"),
+    ("clean unused code", "Low"),
+    ("change website logo", "Low"),
+    ("update icon", "Low"),
+    ("change font color", "Low"),
+    ("organize css files", "Low"),
+    ("add comments to code", "Low"),
+    ("minor design change", "Low"),
+    ("change background color", "Low"),
+    ("update small image", "Low"),
+    ("clean project folder", "Low"),
+    ("rename variable", "Low"),
+    ("update documentation formatting", "Low"),
+    ("change menu color", "Low"),
+    ("improve small UI detail", "Low"),
+    ("update text label", "Low"),
+    ("remove unused button", "Low"),
+]
+
+
+# ============================================================
+# CATEGORY TRAINING DATA
+# ============================================================
+
+category_examples = [
+
+    ("python programming code", "Development"),
+    ("fix application bug", "Development"),
+    ("create software feature", "Development"),
+    ("build website", "Development"),
+    ("develop mobile application", "Development"),
+    ("database programming", "Development"),
+    ("API development", "Development"),
+    ("write Java code", "Development"),
+    ("write Python code", "Development"),
+    ("frontend development", "Development"),
+
+    ("prepare presentation", "Study"),
+    ("complete assignment", "Study"),
+    ("study mathematics", "Study"),
+    ("read programming book", "Study"),
+    ("prepare for examination", "Study"),
+    ("complete college project", "Study"),
+    ("study machine learning", "Study"),
+    ("write research paper", "Study"),
+    ("learn Python", "Study"),
+    ("prepare notes", "Study"),
+
+    ("team meeting", "Work"),
+    ("send email to manager", "Work"),
+    ("prepare business report", "Work"),
+    ("attend office meeting", "Work"),
+    ("complete work report", "Work"),
+    ("contact client", "Work"),
+    ("schedule meeting", "Work"),
+    ("prepare presentation for client", "Work"),
+    ("review company document", "Work"),
+    ("update project status", "Work"),
+
+    ("buy groceries", "Personal"),
+    ("clean my room", "Personal"),
+    ("go shopping", "Personal"),
+    ("pay electricity bill", "Personal"),
+    ("call friend", "Personal"),
+    ("exercise today", "Personal"),
+    ("visit family", "Personal"),
+    ("buy clothes", "Personal"),
+    ("organize home", "Personal"),
+    ("personal appointment", "Personal"),
+
+    ("doctor appointment", "Health"),
+    ("go to hospital", "Health"),
+    ("take medicine", "Health"),
+    ("exercise workout", "Health"),
+    ("health checkup", "Health"),
+    ("dentist appointment", "Health"),
+    ("medical test", "Health"),
+    ("doctor consultation", "Health"),
+    ("book health appointment", "Health"),
+    ("fitness training", "Health"),
+]
+
+
+# ============================================================
+# TRAIN PRIORITY MODEL
+# ============================================================
+
+def train_priority_model():
+
+    texts = [item[0] for item in training_examples]
+    labels = [item[1] for item in training_examples]
+
+    model = Pipeline([
+        (
+            "tfidf",
+            TfidfVectorizer(
+                lowercase=True,
+                ngram_range=(1, 2)
+            )
+        ),
+        (
+            "classifier",
+            LogisticRegression(
+                max_iter=3000,
+                random_state=42
+            )
+        )
+    ])
+
+    model.fit(texts, labels)
+
+    return model
+
+
+# ============================================================
+# TRAIN CATEGORY MODEL
+# ============================================================
+
+def train_category_model():
+
+    texts = [item[0] for item in category_examples]
+    labels = [item[1] for item in category_examples]
+
+    model = Pipeline([
+        (
+            "tfidf",
+            TfidfVectorizer(
+                lowercase=True,
+                ngram_range=(1, 2)
+            )
+        ),
+        (
+            "classifier",
+            LogisticRegression(
+                max_iter=3000,
+                random_state=42
+            )
+        )
+    ])
+
+    model.fit(texts, labels)
+
+    return model
+
+
+priority_model = train_priority_model()
+category_model = train_category_model()
+
+
+# ============================================================
+# ACTIVITY LOG
+# ============================================================
+
+def log_activity(user_id, action, task_id=None):
+
+    connection = get_connection()
+
+    connection.execute("""
+        INSERT INTO activity_log
+        (user_id, action, task_id, timestamp)
+        VALUES (?, ?, ?, ?)
+    """, (
+        user_id,
+        action,
+        task_id,
+        datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ))
+
+    connection.commit()
+    connection.close()
+
+
+# ============================================================
+# USER REGISTRATION
+# ============================================================
+
+def register():
+
+    print("\n" + "=" * 60)
+    print("USER REGISTRATION")
+    print("=" * 60)
+
+    username = input("Enter username: ").strip()
+
+    if not username:
+        print("Username cannot be empty.")
+        return
+
+    password = input("Enter password: ").strip()
+
+    if len(password) < 4:
+        print("Password must contain at least 4 characters.")
+        return
+
+    connection = get_connection()
+
+    try:
+
+        connection.execute("""
+            INSERT INTO users
+            (username, password, created_at)
+            VALUES (?, ?, ?)
+        """, (
+            username,
+            hash_password(password),
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ))
+
+        connection.commit()
+
+        print("\nRegistration successful.")
+
+    except sqlite3.IntegrityError:
+
+        print("\nUsername already exists.")
+
+    finally:
+
+        connection.close()
+
+
+# ============================================================
+# LOGIN
+# ============================================================
+
+def login():
+
+    print("\n" + "=" * 60)
+    print("USER LOGIN")
+    print("=" * 60)
+
+    username = input("Username: ").strip()
+    password = input("Password: ").strip()
+
+    connection = get_connection()
+
+    user = connection.execute("""
+        SELECT *
+        FROM users
+        WHERE username = ?
+        AND password = ?
+    """, (
+        username,
+        hash_password(password)
+    )).fetchone()
+
+    connection.close()
+
+    if user:
+
+        print("\nLogin successful.")
+        print("Welcome,", username)
+
+        return user
+
+    print("\nInvalid username or password.")
+
+    return None
+
+
+# ============================================================
+# ADD TASK
+# ============================================================
+
+def add_task(user):
+
+    print("\n" + "=" * 60)
+    print("ADD NEW TASK")
+    print("=" * 60)
+
+    title = input("Task title: ").strip()
+
+    if not title:
+        print("Title cannot be empty.")
+        return
+
+    description = input("Task description: ").strip()
+
+    deadline = input(
+        "Deadline (YYYY-MM-DD) or leave empty: "
+    ).strip()
+
+    if deadline:
+
+        try:
+
+            datetime.strptime(
+                deadline,
+                "%Y-%m-%d"
+            )
+
+        except ValueError:
+
+            print("Invalid date format.")
+            print("Use YYYY-MM-DD.")
+            return
+
+    text = title + " " + description
+
+    # ML prediction
+    priority = priority_model.predict([text])[0]
+    category = category_model.predict([text])[0]
+
+    # Confidence
+    classifier = priority_model.named_steps["classifier"]
+    probabilities = priority_model.predict_proba([text])[0]
+
+    confidence = max(probabilities) * 100
+
+    print("\nML ANALYSIS")
+    print("-" * 40)
+    print("Predicted Priority :", priority)
+    print("Predicted Category :", category)
+    print("Confidence         :", round(confidence, 2), "%")
+
+    connection = get_connection()
+
+    cursor = connection.execute("""
+        INSERT INTO tasks
+        (
+            user_id,
+            title,
+            description,
+            priority,
+            category,
+            deadline,
+            status,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        user["id"],
+        title,
+        description,
+        priority,
+        category,
+        deadline if deadline else None,
+        "Pending",
+        datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    ))
+
+    task_id = cursor.lastrowid
+
+    connection.commit()
+    connection.close()
+
+    log_activity(
+        user["id"],
+        "Created task",
+        task_id
+    )
+
+    print("\nTask created successfully.")
+    print("Task ID:", task_id)
+
+
+# ============================================================
+# VIEW TASKS
+# ============================================================
+
+def view_tasks(user):
+
+    connection = get_connection()
+
+    tasks = connection.execute("""
+        SELECT *
+        FROM tasks
+        WHERE user_id = ?
+        ORDER BY id DESC
+    """, (user["id"],)).fetchall()
+
+    connection.close()
+
+    print("\n" + "=" * 80)
+    print("MY TASKS")
+    print("=" * 80)
+
+    if not tasks:
+
+        print("No tasks found.")
+        return
+
+    for task in tasks:
+
+        print("\n" + "-" * 80)
+
+        print("ID          :", task["id"])
+        print("Title       :", task["title"])
+        print("Description :", task["description"])
+        print("Priority    :", task["priority"])
+        print("Category    :", task["category"])
+        print("Deadline    :", task["deadline"] or "No deadline")
+        print("Status      :", task["status"])
+        print("Created     :", task["created_at"])
+
+        if task["completed_at"]:
+
+            print(
+                "Completed   :",
+                task["completed_at"]
+            )
+
+
+# ============================================================
+# SEARCH TASKS
+# ============================================================
+
+def search_tasks(user):
+
+    keyword = input(
+        "\nEnter search keyword: "
+    ).strip()
+
+    if not keyword:
+        print("Search keyword cannot be empty.")
+        return
+
+    connection = get_connection()
+
+    tasks = connection.execute("""
+        SELECT *
+        FROM tasks
+        WHERE user_id = ?
+        AND (
+            title LIKE ?
+            OR description LIKE ?
+            OR category LIKE ?
+            OR priority LIKE ?
+        )
+        ORDER BY id DESC
+    """, (
+        user["id"],
+        "%" + keyword + "%",
+        "%" + keyword + "%",
+        "%" + keyword + "%",
+        "%" + keyword + "%"
+    )).fetchall()
+
+    connection.close()
+
+    print("\nSEARCH RESULTS")
+    print("=" * 70)
+
+    if not tasks:
+
+        print("No matching tasks found.")
+        return
+
+    for task in tasks:
+
+        print(
+            f"""
+ID       : {task['id']}
+Title    : {task['title']}
+Priority : {task['priority']}
+Category : {task['category']}
+Status   : {task['status']}
+Deadline : {task['deadline'] or 'None'}
+"""
+        )
+
+
+# ============================================================
+# FILTER TASKS
+# ============================================================
+
+def filter_tasks(user):
+
+    print("\nFILTER TASKS")
+
+    print("1. High Priority")
+    print("2. Medium Priority")
+    print("3. Low Priority")
+    print("4. Pending")
+    print("5. Completed")
+    print("6. Development")
+    print("7. Study")
+    print("8. Work")
+    print("9. Personal")
+    print("10. Health")
+
+    choice = input("Choose filter: ").strip()
+
+    filters = {
+        "1": ("priority", "High"),
+        "2": ("priority", "Medium"),
+        "3": ("priority", "Low"),
+        "4": ("status", "Pending"),
+        "5": ("status", "Completed"),
+        "6": ("category", "Development"),
+        "7": ("category", "Study"),
+        "8": ("category", "Work"),
+        "9": ("category", "Personal"),
+        "10": ("category", "Health")
+    }
+
+    if choice not in filters:
+
+        print("Invalid filter.")
+        return
+
+    field, value = filters[choice]
+
+    connection = get_connection()
+
+    tasks = connection.execute(
+        f"""
+        SELECT *
+        FROM tasks
+        WHERE user_id = ?
+        AND {field} = ?
+        ORDER BY id DESC
+        """,
+        (user["id"], value)
+    ).fetchall()
+
+    connection.close()
+
+    print("\nFILTERED TASKS")
+    print("=" * 70)
+
+    if not tasks:
+
+        print("No tasks found.")
+        return
+
+    for task in tasks:
+
+        print(
+            f"""
+ID       : {task['id']}
+Title    : {task['title']}
+Priority : {task['priority']}
+Category : {task['category']}
+Status   : {task['status']}
+Deadline : {task['deadline'] or 'None'}
+"""
+        )
+
+
+# ============================================================
+# COMPLETE TASK
+# ============================================================
+
+def complete_task(user):
+
+    try:
+
+        task_id = int(
+            input("\nEnter task ID: ")
+        )
+
+    except ValueError:
+
+        print("Invalid task ID.")
+        return
+
+    connection = get_connection()
+
+    cursor = connection.execute("""
+        UPDATE tasks
+        SET
+            status = 'Completed',
+            completed_at = ?
+        WHERE id = ?
+        AND user_id = ?
+    """, (
+        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        task_id,
+        user["id"]
+    ))
+
+    connection.commit()
+    connection.close()
+
+    if cursor.rowcount == 0:
+
+        print("Task not found.")
+
+    else:
+
+        log_activity(
+            user["id"],
+            "Completed task",
+            task_id
+        )
+
+        print("Task marked as completed.")
+
+
+# ============================================================
+# DELETE TASK
+# ============================================================
+
+def delete_task(user):
+
+    try:
+
+        task_id = int(
+            input("\nEnter task ID: ")
+        )
+
+    except ValueError:
+
+        print("Invalid task ID.")
+        return
+
+    connection = get_connection()
+
+    cursor = connection.execute("""
+        DELETE FROM tasks
+        WHERE id = ?
+        AND user_id = ?
+    """, (
+        task_id,
+        user["id"]
+    ))
+
+    connection.commit()
+    connection.close()
+
+    if cursor.rowcount == 0:
+
+        print("Task not found.")
+
+    else:
+
+        log_activity(
+            user["id"],
+            "Deleted task",
+            task_id
+        )
+
+        print("Task deleted successfully.")
+
+
+# ============================================================
+# UPDATE TASK
+# ============================================================
+
+def update_task(user):
+
+    try:
+
+        task_id = int(
+            input("\nEnter task ID: ")
+        )
+
+    except ValueError:
+
+        print("Invalid task ID.")
+        return
+
+    connection = get_connection()
+
+    task = connection.execute("""
+        SELECT *
+        FROM tasks
+        WHERE id = ?
+        AND user_id = ?
+    """, (
+        task_id,
+        user["id"]
+    )).fetchone()
+
+    connection.close()
+
+    if not task:
+
+        print("Task not found.")
+        return
+
+    print("\nLeave a field empty to keep its current value.")
+
+    title = input(
+        f"Title [{task['title']}]: "
+    ).strip()
+
+    description = input(
+        f"Description [{task['description']}]: "
+    ).strip()
+
+    deadline = input(
+        f"Deadline [{task['deadline'] or 'None'}]: "
+    ).strip()
+
+    new_title = title if title else task["title"]
+
+    new_description = (
+        description
+        if description
+        else task["description"]
+    )
+
+    new_deadline = (
+        deadline
+        if deadline
+        else task["deadline"]
+    )
+
+    # Recalculate ML predictions
+    text = new_title + " " + new_description
+
+    new_priority = priority_model.predict(
+        [text]
+    )[0]
+
+    new_category = category_model.predict(
+        [text]
+    )[0]
+
+    connection = get_connection()
+
+    connection.execute("""
+        UPDATE tasks
+        SET
+            title = ?,
+            description = ?,
+            priority = ?,
+            category = ?,
+            deadline = ?
+        WHERE id = ?
+        AND user_id = ?
+    """, (
+        new_title,
+        new_description,
+        new_priority,
+        new_category,
+        new_deadline,
+        task_id,
+        user["id"]
+    ))
+
+    connection.commit()
+    connection.close()
+
+    log_activity(
+        user["id"],
+        "Updated task",
+        task_id
+    )
+
+    print("\nTask updated successfully.")
+    print("New ML Priority :", new_priority)
+    print("New ML Category :", new_category)
+
+
+# ============================================================
+# OVERDUE TASKS
+# ============================================================
+
+def overdue_tasks(user):
+
+    today = date.today().strftime(
+        "%Y-%m-%d"
+    )
+
+    connection = get_connection()
+
+    tasks = connection.execute("""
+        SELECT *
+        FROM tasks
+        WHERE user_id = ?
+        AND status != 'Completed'
+        AND deadline IS NOT NULL
+        AND deadline < ?
+        ORDER BY deadline
+    """, (
+        user["id"],
+        today
+    )).fetchall()
+
+    connection.close()
+
+    print("\n" + "=" * 70)
+    print("OVERDUE TASKS")
+    print("=" * 70)
+
+    if not tasks:
+
+        print("You have no overdue tasks.")
+        return
+
+    for task in tasks:
+
+        print(
+            f"""
+ID       : {task['id']}
+Title    : {task['title']}
+Priority : {task['priority']}
+Deadline : {task['deadline']}
+"""
+        )
+
+
+# ============================================================
+# DASHBOARD
+# ============================================================
+
+def dashboard(user):
+
+    connection = get_connection()
+
+    total = connection.execute("""
+        SELECT COUNT(*)
+        FROM tasks
+        WHERE user_id = ?
+    """, (user["id"],)).fetchone()[0]
+
+    completed = connection.execute("""
+        SELECT COUNT(*)
+        FROM tasks
+        WHERE user_id = ?
+        AND status = 'Completed'
+    """, (user["id"],)).fetchone()[0]
+
+    pending = connection.execute("""
+        SELECT COUNT(*)
+        FROM tasks
+        WHERE user_id = ?
+        AND status = 'Pending'
+    """, (user["id"],)).fetchone()[0]
+
+    high = connection.execute("""
+        SELECT COUNT(*)
+        FROM tasks
+        WHERE user_id = ?
+        AND priority = 'High'
+    """, (user["id"],)).fetchone()[0]
+
+    medium = connection.execute("""
+        SELECT COUNT(*)
+        FROM tasks
+        WHERE user_id = ?
+        AND priority = 'Medium'
+    """, (user["id"],)).fetchone()[0]
+
+    low = connection.execute("""
+        SELECT COUNT(*)
+        FROM tasks
+        WHERE user_id = ?
+        AND priority = 'Low'
+    """, (user["id"],)).fetchone()[0]
+
+    connection.close()
+
+    completion_rate = 0
+
+    if total > 0:
+
+        completion_rate = (
+            completed / total
+        ) * 100
+
+    print("\n")
+    print("=" * 70)
+    print("TASK MANAGEMENT DASHBOARD")
+    print("=" * 70)
+
+    print("\nTOTAL TASKS     :", total)
+    print("COMPLETED       :", completed)
+    print("PENDING         :", pending)
+
+    print("\nPRIORITY")
+    print("High            :", high)
+    print("Medium          :", medium)
+    print("Low             :", low)
+
+    print(
+        "\nCompletion Rate :",
+        round(completion_rate, 2),
+        "%"
+    )
+
+    print("\nPRODUCTIVITY")
+
+    bars = int(completion_rate / 5)
+
+    print(
+        "[" +
+        "#" * bars +
+        "-" * (20 - bars) +
+        "]"
+    )
+
+
+# ============================================================
+# PRODUCTIVITY REPORT
+# ============================================================
+
+def productivity_report(user):
+
+    connection = get_connection()
+
+    tasks = connection.execute("""
+        SELECT *
+        FROM tasks
+        WHERE user_id = ?
+        AND status = 'Completed'
+        AND completed_at IS NOT NULL
+    """, (user["id"],)).fetchall()
+
+    connection.close()
+
+    print("\n" + "=" * 70)
+    print("PRODUCTIVITY REPORT")
+    print("=" * 70)
+
+    if not tasks:
+
+        print("No completed tasks yet.")
+        return
+
+    total = len(tasks)
+
+    high = sum(
+        1
+        for task in tasks
+        if task["priority"] == "High"
+    )
+
+    medium = sum(
+        1
+        for task in tasks
+        if task["priority"] == "Medium"
+    )
+
+    low = sum(
+        1
+        for task in tasks
+        if task["priority"] == "Low"
+    )
+
+    print("\nCompleted Tasks :", total)
+    print("High Priority   :", high)
+    print("Medium Priority :", medium)
+    print("Low Priority    :", low)
+
+    print("\nCompleted Categories:")
+
+    categories = {}
+
+    for task in tasks:
+
+        category = task["category"]
+
+        categories[category] = (
+            categories.get(category, 0) + 1
+        )
+
+    for category, count in categories.items():
+
+        print(
+            f"{category:<15} : {count}"
+        )
+
+
+# ============================================================
+# RECOMMENDATION SYSTEM
+# ============================================================
+
+def recommend_tasks(user):
+
+    connection = get_connection()
+
+    tasks = connection.execute("""
+        SELECT *
+        FROM tasks
+        WHERE user_id = ?
+        AND status != 'Completed'
+    """, (user["id"],)).fetchall()
+
+    connection.close()
+
+    if not tasks:
+
+        print("\nNo pending tasks.")
+        return
+
+    # Priority weights
+    priority_score = {
+        "High": 3,
+        "Medium": 2,
+        "Low": 1
+    }
+
+    today = date.today()
+
+    recommendations = []
+
+    for task in tasks:
+
+        score = priority_score.get(
+            task["priority"],
+            1
+        )
+
+        # Increase score for approaching deadlines
+        if task["deadline"]:
+
+            try:
+
+                deadline_date = datetime.strptime(
+                    task["deadline"],
+                    "%Y-%m-%d"
+                ).date()
+
+                days_left = (
+                    deadline_date - today
+                ).days
+
+                if days_left < 0:
+                    score += 4
+
+                elif days_left == 0:
+                    score += 4
+
+                elif days_left <= 2:
+                    score += 3
+
+                elif days_left <= 7:
+                    score += 1
+
+            except ValueError:
+
+                pass
+
+        recommendations.append(
+            (score, task)
+        )
+
+    recommendations.sort(
+        key=lambda x: x[0],
+        reverse=True
+    )
+
+    print("\n" + "=" * 70)
+    print("SMART TASK RECOMMENDATIONS")
+    print("=" * 70)
+
+    for position, item in enumerate(
+        recommendations[:5],
+        start=1
+    ):
+
+        score, task = item
+
+        print(
+            f"""
+{position}. {task['title']}
+   Priority : {task['priority']}
+   Category : {task['category']}
+   Deadline : {task['deadline'] or 'None'}
+   Score    : {score}
+"""
+        )
+
+
+# ============================================================
+# EXPORT TO CSV
+# ============================================================
+
+def export_tasks(user):
+
+    connection = get_connection()
+
+    tasks = connection.execute("""
+        SELECT
+            id,
+            title,
+            description,
+            priority,
+            category,
+            deadline,
+            status,
+            created_at,
+            completed_at
+        FROM tasks
+        WHERE user_id = ?
+        ORDER BY id
+    """, (user["id"],)).fetchall()
+
+    connection.close()
+
+    if not tasks:
+
+        print("\nNo tasks to export.")
+        return
+
+    filename = (
+        f"tasks_{user['username']}.csv"
+    )
+
+    with open(
+        filename,
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
+        writer = csv.writer(file)
+
+        writer.writerow([
+            "ID",
+            "Title",
+            "Description",
+            "Priority",
+            "Category",
+            "Deadline",
+            "Status",
+            "Created At",
+            "Completed At"
+        ])
+
+        for task in tasks:
+
+            writer.writerow([
+                task["id"],
+                task["title"],
+                task["description"],
+                task["priority"],
+                task["category"],
+                task["deadline"],
+                task["status"],
+                task["created_at"],
+                task["completed_at"]
+            ])
+
+    print("\nTasks exported successfully.")
+    print("File:", os.path.abspath(filename))
+
+
+# ============================================================
+# ACTIVITY HISTORY
+# ============================================================
+
+def activity_history(user):
+
+    connection = get_connection()
+
+    activities = connection.execute("""
+        SELECT *
+        FROM activity_log
+        WHERE user_id = ?
+        ORDER BY id DESC
+        LIMIT 20
+    """, (user["id"],)).fetchall()
+
+    connection.close()
+
+    print("\n" + "=" * 70)
+    print("RECENT ACTIVITY")
+    print("=" * 70)
+
+    if not activities:
+
+        print("No activity found.")
+        return
+
+    for activity in activities:
+
+        print(
+            f"""
+Action    : {activity['action']}
+Task ID   : {activity['task_id'] or 'N/A'}
+Timestamp : {activity['timestamp']}
+"""
+        )
+
+
+# ============================================================
+# ML INFORMATION
+# ============================================================
+
+def ml_information():
+
+    print("\n" + "=" * 70)
+    print("MACHINE LEARNING INFORMATION")
+    print("=" * 70)
+
+    print("""
+This application uses two machine learning models.
+
+MODEL 1: TASK PRIORITY PREDICTION
+---------------------------------
+Algorithm : Logistic Regression
+Text      : TF-IDF
+Classes   : High, Medium, Low
+
+MODEL 2: TASK CATEGORY PREDICTION
+----------------------------------
+Algorithm : Logistic Regression
+Text      : TF-IDF
+Classes   : Development, Study, Work,
+            Personal, Health
+
+The models analyze the task title and
+description automatically.
+
+Example:
+
+Input:
+    "Urgent database server failure"
+
+Output:
+    Priority = High
+    Category = Development
+""")
+
+
+# ============================================================
+# USER MENU
+# ============================================================
+
+def user_menu(user):
+
+    while True:
+
+        print("\n")
+        print("=" * 70)
+        print(
+            f"LOGGED IN AS: {user['username']}"
+        )
+        print("=" * 70)
+
+        print("1.  Add Task")
+        print("2.  View All Tasks")
+        print("3.  Update Task")
+        print("4.  Complete Task")
+        print("5.  Delete Task")
+        print("6.  Search Tasks")
+        print("7.  Filter Tasks")
+        print("8.  Dashboard")
+        print("9.  Overdue Tasks")
+        print("10. Smart Recommendations")
+        print("11. Productivity Report")
+        print("12. Export Tasks to CSV")
+        print("13. Activity History")
+        print("14. ML Information")
+        print("15. Logout")
+
+        choice = input(
+            "\nEnter your choice: "
+        ).strip()
+
+        if choice == "1":
+
+            add_task(user)
+
+        elif choice == "2":
+
+            view_tasks(user)
+
+        elif choice == "3":
+
+            update_task(user)
+
+        elif choice == "4":
+
+            complete_task(user)
+
+        elif choice == "5":
+
+            delete_task(user)
+
+        elif choice == "6":
+
+            search_tasks(user)
+
+        elif choice == "7":
+
+            filter_tasks(user)
+
+        elif choice == "8":
+
+            dashboard(user)
+
+        elif choice == "9":
+
+            overdue_tasks(user)
+
+        elif choice == "10":
+
+            recommend_tasks(user)
+
+        elif choice == "11":
+
+            productivity_report(user)
+
+        elif choice == "12":
+
+            export_tasks(user)
+
+        elif choice == "13":
+
+            activity_history(user)
+
+        elif choice == "14":
+
+            ml_information()
+
+        elif choice == "15":
+
+            print("\nLogged out successfully.")
+            break
+
+        else:
+
+            print("\nInvalid choice.")
+
+
+# ============================================================
+# MAIN MENU
+# ============================================================
+
+def main():
+
+    initialize_database()
+
+    print("\n")
+    print("=" * 70)
+    print("      AI + MACHINE LEARNING TASK MANAGEMENT SYSTEM")
+    print("=" * 70)
+
+    print("""
+Features:
+- User Registration & Login
+- SQLite Database
+- Machine Learning Priority Prediction
+- Machine Learning Category Prediction
+- Task Deadlines
+- Task Search
+- Task Filtering
+- Dashboard
+- Productivity Reports
+- Smart Recommendations
+- Overdue Detection
+- CSV Export
+- Activity History
+""")
+
+    while True:
+
+        print("\n")
+        print("=" * 70)
+
+        print("1. Register")
+        print("2. Login")
+        print("3. Exit")
+
+        choice = input(
+            "\nEnter your choice: "
+        ).strip()
+
+        if choice == "1":
+
+            register()
+
+        elif choice == "2":
+
+            user = login()
+
+            if user:
+
+                user_menu(user)
+
+        elif choice == "3":
+
+            print(
+                "\nThank you for using the system."
+            )
+            break
+
+        else:
+
+            print(
+                "\nInvalid choice. Please select 1-3."
+            )
+
+
+# ============================================================
+# PROGRAM START
+# ============================================================
+
+if __name__ == "__main__":
+
+    main()
